@@ -13,8 +13,6 @@ def sort_boxes_reading_order(boxes: np.ndarray, page_height: int, rtl: bool = Tr
       1. Top-to-Bottom by horizontal panel row bands.
       2. Right-to-Left for Manga (rtl=True).
       3. Left-to-Right for Manhwa/Manhua (rtl=False).
-    UPGRADED: Uses median bubble height instead of total page_height so 10,000px+
-    tall Korean/Chinese webtoon strips never group vertically distant bubbles into the same row.
     """
     if len(boxes) == 0:
         return []
@@ -61,31 +59,39 @@ def sort_boxes_reading_order(boxes: np.ndarray, page_height: int, rtl: bool = Tr
     return ordered_boxes
 
 
-def _merge_overlapping_boxes(boxes: list, iou_thresh: float = 0.35) -> np.ndarray:
+def _merge_overlapping_boxes(boxes_with_slice: list, iou_thresh: float = 0.35) -> np.ndarray:
     """
     Merges duplicate or seam-split bounding boxes from overlapping vertical webtoon slices.
+    Tracks source slice indices so two real touching bubbles from the SAME slice are never merged.
+    Each item in `boxes_with_slice` is ([x1, y1, x2, y2], slice_idx).
     """
-    if not boxes:
+    if not boxes_with_slice:
         return np.empty((0, 4), dtype=np.float32)
 
-    arr = np.array(boxes, dtype=np.float32)
+    items = [([float(c) for c in box], {s_idx}) for box, s_idx in boxes_with_slice]
     merged = True
 
-    while merged and len(arr) > 1:
+    while merged and len(items) > 1:
         merged = False
-        new_boxes = []
-        used = [False] * len(arr)
+        new_items = []
+        used = [False] * len(items)
 
-        for i in range(len(arr)):
+        for i in range(len(items)):
             if used[i]:
                 continue
-            bx1, by1, bx2, by2 = arr[i]
+            (bx1, by1, bx2, by2), slices_i = items[i]
+            slices_i = set(slices_i)
             area_i = max(1.0, (bx2 - bx1) * (by2 - by1))
 
-            for j in range(i + 1, len(arr)):
+            for j in range(i + 1, len(items)):
                 if used[j]:
                     continue
-                gx1, gy1, gx2, gy2 = arr[j]
+                (gx1, gy1, gx2, gy2), slices_j = items[j]
+
+                # Never merge two boxes that came from the same slice
+                if not slices_i.isdisjoint(slices_j):
+                    continue
+
                 area_j = max(1.0, (gx2 - gx1) * (gy2 - gy1))
 
                 ix1, iy1 = max(bx1, gx1), max(by1, gy1)
@@ -96,20 +102,20 @@ def _merge_overlapping_boxes(boxes: list, iou_thresh: float = 0.35) -> np.ndarra
                 if inter > 0:
                     union = area_i + area_j - inter
                     min_area = min(area_i, area_j)
-                    # Merge if high IoU OR one box is mostly contained inside the other across a slice seam
                     if (inter / union) >= iou_thresh or (inter / min_area) >= 0.65:
                         bx1, by1 = min(bx1, gx1), min(by1, gy1)
                         bx2, by2 = max(bx2, gx2), max(by2, gy2)
                         area_i = max(1.0, (bx2 - bx1) * (by2 - by1))
+                        slices_i |= slices_j
                         used[j] = True
                         merged = True
 
             used[i] = True
-            new_boxes.append([bx1, by1, bx2, by2])
+            new_items.append(([bx1, by1, bx2, by2], slices_i))
 
-        arr = np.array(new_boxes, dtype=np.float32)
+        items = new_items
 
-    return arr
+    return np.array([box for box, _ in items], dtype=np.float32)
 
 
 def _detect_boxes_on_image(
@@ -149,10 +155,10 @@ def _detect_boxes_on_image(
 
     collected_boxes = []
     y_start = 0
+    slice_idx = 0
 
     while y_start < height:
         y_end = min(height, y_start + slice_h)
-        # Ensure the final slice still has enough height context
         if (y_end - y_start) < int(slice_h * 0.5) and height > slice_h:
             y_start = max(0, height - slice_h)
             y_end = height
@@ -171,16 +177,20 @@ def _detect_boxes_on_image(
             if result.boxes is not None and len(result.boxes) > 0:
                 slice_boxes = result.boxes.xyxy.cpu().numpy()
                 for b in slice_boxes:
-                    collected_boxes.append([
-                        float(b[0]),
-                        float(b[1] + y_start),
-                        float(b[2]),
-                        float(b[3] + y_start)
-                    ])
+                    collected_boxes.append((
+                        [
+                            float(b[0]),
+                            float(b[1] + y_start),
+                            float(b[2]),
+                            float(b[3] + y_start)
+                        ],
+                        slice_idx
+                    ))
 
         if y_end >= height:
             break
         y_start += step
+        slice_idx += 1
 
     return _merge_overlapping_boxes(collected_boxes, iou_thresh=iou)
 
@@ -192,25 +202,9 @@ def run_yolo_ram_batch(
 ) -> dict:
     """
     PURE RAM MODE:
-
-    Accepts:
-        ram_pages: [(filename, bgr_numpy_array), ...]
-
-    Detects speech bubbles with YOLOv8, crops them in RAM,
-    and frees GPU VRAM after detection.
-
-    Returns:
-        {
-            filename: [
-                {
-                    "crop_id": "page01_bub0",
-                    "crop_img": numpy_bgr_crop,
-                    "box": (x1, y1, x2, y2)
-                }
-            ]
-        }
+    Accepts [(filename, bgr_numpy_array), ...], detects speech bubbles with YOLOv8,
+    crops them in RAM, and frees GPU VRAM after detection.
     """
-
     print(
         f"\n🔄 Phase 1: Detecting speech bubbles in RAM "
         f"({'Manga RTL' if rtl else 'Manhwa/Manhua LTR'})...",
@@ -230,7 +224,7 @@ def run_yolo_ram_batch(
         return {}
 
     PADDING = 10
-    CONFIDENCE = 0.40
+    CONFIDENCE = 0.50
     IOU_THRESHOLD = 0.45
 
     page_map = {}
@@ -264,7 +258,6 @@ def run_yolo_ram_batch(
                 if boxes is None or len(boxes) == 0:
                     continue
 
-                # Sort detections into Manga RTL / Manhwa LTR order.
                 sorted_boxes = sort_boxes_reading_order(
                     boxes,
                     height,
@@ -287,7 +280,6 @@ def run_yolo_ram_batch(
                     if x2 <= x1 or y2 <= y1:
                         continue
 
-                    # Crop directly into RAM.
                     cropped_bubble = full_img[
                         y1:y2,
                         x1:x2
@@ -308,7 +300,6 @@ def run_yolo_ram_batch(
                 )
 
     finally:
-        # Completely unload YOLO and release GPU memory.
         del model
         gc.collect()
 
@@ -370,5 +361,4 @@ def run_yolo_batch(
         ram_pages,
         model_path=model_path,
         rtl=rtl
-                    )
-    
+    )
