@@ -238,7 +238,7 @@ def process_manga_job_in_ram(job_id: str):
             if not start_translation_server():
                 raise RuntimeError("Failed to start Qwen 3.8 27B translation llama-server.")
 
-            CHUNK_SIZE = 10
+            CHUNK_SIZE = 15
             rolling_context = []
             total_chunks = (len(valid_texts) + CHUNK_SIZE - 1) // CHUNK_SIZE
 
@@ -247,7 +247,7 @@ def process_manga_job_in_ram(job_id: str):
                 chunk_cids = valid_crop_ids[i: i + CHUNK_SIZE]
 
                 if rolling_context:
-                    ctx_header = " | ".join(rolling_context[-4:])
+                    ctx_header = " | ".join(rolling_context[-12:])
                     chunk_with_ctx = list(chunk_texts)
                     chunk_with_ctx[0] = f"(Story context from previous bubbles: {ctx_header}) {chunk_with_ctx[0]}"
                 else:
