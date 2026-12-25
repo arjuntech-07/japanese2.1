@@ -14,10 +14,12 @@ TRANS_REPO_ID = "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive"
 TRANS_MODEL_FILE = "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
 
 TRANS_MODEL_PATH = os.path.join(MODEL_DIR, TRANS_MODEL_FILE)
+TRANS_MODEL_NAME = os.path.splitext(TRANS_MODEL_FILE)[0]
 
 SERVER_PORT = 8080
 LLAMA_CHAT_URL = f"http://127.0.0.1:{SERVER_PORT}/v1/chat/completions"
 LLAMA_HEALTH_URL = f"http://127.0.0.1:{SERVER_PORT}/health"
+LLAMA_MODELS_URL = f"http://127.0.0.1:{SERVER_PORT}/v1/models"
 
 # Logs stored in /dev/shm (Pure RAM)
 RAM_LOG_DIR = "/dev/shm/manga_ram"
@@ -78,18 +80,34 @@ def ensure_translation_models_downloaded():
         )
 
 
+def _is_translation_model_online() -> bool:
+    """Checks if llama-server / llama service is alive AND serving Qwen3.6-35B."""
+    try:
+        if requests.get(LLAMA_HEALTH_URL, timeout=3).status_code != 200:
+            return False
+        models_resp = requests.get(LLAMA_MODELS_URL, timeout=3)
+        if models_resp.status_code != 200:
+            return True  # Fallback if binary doesn't expose /v1/models
+        for entry in models_resp.json().get("data", []):
+            if TRANS_MODEL_NAME in str(entry.get("id", "")):
+                status = entry.get("status")
+                if isinstance(status, dict):
+                    return status.get("value") != "unloaded"
+                return True
+        return False
+    except requests.exceptions.RequestException:
+        return False
+
+
 def start_translation_server(context_size: str = "32768"):
     """
     Launches llama-server with Qwen3.6-35B-A3B Uncensored across Dual T4 GPUs (text-only mode).
+    Reuses the running server if Qwen3.6-35B is already loaded in router/service mode.
     """
     global _trans_process, _trans_log_file
 
-    if _trans_process is not None and _trans_process.poll() is None:
-        try:
-            if requests.get(LLAMA_HEALTH_URL, timeout=1).status_code == 200:
-                return True
-        except Exception:
-            pass
+    if _is_translation_model_online():
+        return True
 
     stop_translation_server()
     ensure_translation_models_downloaded()
@@ -126,18 +144,15 @@ def start_translation_server(context_size: str = "32768"):
 
     start_time = time.time()
     while time.time() - start_time < 360:
-        if _trans_process.poll() is not None:
+        exit_code = _trans_process.poll()
+        if exit_code not in (None, 0):
             print("❌ Translation llama-server crashed! Last 25 log lines:", flush=True)
             with open(TRANS_LOG_PATH, "r") as f:
                 print("".join(f.readlines()[-25:]), flush=True)
             return False
-        try:
-            res = requests.get(LLAMA_HEALTH_URL, timeout=1)
-            if res.status_code == 200:
-                print("✅ Qwen3.6-35B-A3B Translation Server is ONLINE!", flush=True)
-                return True
-        except requests.exceptions.RequestException:
-            pass
+        if _is_translation_model_online():
+            print("✅ Qwen3.6-35B-A3B Translation Server is ONLINE!", flush=True)
+            return True
         time.sleep(2)
 
     print("❌ Timed out waiting for Qwen3.6-35B-A3B server.", flush=True)
@@ -162,6 +177,15 @@ def stop_translation_server():
         except Exception:
             pass
         _trans_log_file = None
+
+    llama_bin = os.path.expanduser("~/.llama-app/llama")
+    if os.path.exists(llama_bin):
+        subprocess.run(
+            [llama_bin, "service", "stop"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False
+        )
 
     subprocess.run("pkill -9 -f llama-server 2>/dev/null || true", shell=True)
     subprocess.run("pkill -9 -f 'llama serve' 2>/dev/null || true", shell=True)
