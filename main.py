@@ -176,6 +176,7 @@ def process_manga_job_in_ram(job_id: str):
                     continue
 
                 payload = {
+                    "model": "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q8_0",
                     "messages": [{
                         "role": "user",
                         "content": [
