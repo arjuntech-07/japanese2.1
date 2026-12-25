@@ -267,6 +267,7 @@ def translate_chunk(
         user_prompt += f"[{i}] {clean_src}\n"
 
     payload = {
+        "model": os.path.splitext(TRANS_MODEL_FILE)[0],
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt}
