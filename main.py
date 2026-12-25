@@ -246,14 +246,11 @@ def process_manga_job_in_ram(job_id: str):
                 chunk_texts = valid_texts[i: i + CHUNK_SIZE]
                 chunk_cids = valid_crop_ids[i: i + CHUNK_SIZE]
 
-                if rolling_context:
-                    ctx_header = " | ".join(rolling_context[-12:])
-                    chunk_with_ctx = list(chunk_texts)
-                    chunk_with_ctx[0] = f"(Story context from previous bubbles: {ctx_header}) {chunk_with_ctx[0]}"
-                else:
-                    chunk_with_ctx = chunk_texts
-
-                chunk_res = translate_chunk(chunk_with_ctx, enable_thinking=enable_thinking)
+                chunk_res = translate_chunk(
+                    chunk_texts,
+                    enable_thinking=enable_thinking,
+                    context_lines=rolling_context[-12:]
+                )
 
                 for local_idx, cid in enumerate(chunk_cids):
                     orig_line = chunk_texts[local_idx].replace("\n", " ")
