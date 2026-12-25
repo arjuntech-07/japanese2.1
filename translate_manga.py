@@ -269,11 +269,11 @@ def translate_chunk(
     max_retries: int = 3,
     enable_thinking: bool = True,
     reasoning_effort: str = "low",
-    preserve_thinking: bool = False
+    preserve_thinking: bool = False,
     context_lines: list = None
 ) -> dict:
     """
-    Sends a chunk of lines (e.g. 10 bubbles) to Qwen3.6-35B-A3B server and
+    Sends a chunk of lines (e.g. 15 bubbles) to Qwen3.6-35B-A3B server and
     returns a dictionary mapping string index -> English translation.
 
     Uses official Qwen3.6-35B-A3B recommended sampling parameters:
@@ -286,7 +286,17 @@ def translate_chunk(
     if not start_translation_server():
         return {str(i): "" for i in range(len(text_list))}
 
-    user_prompt = "Translate these sequential manga speech bubbles into English JSON:\n"
+    user_prompt = ""
+    if context_lines:
+        user_prompt += (
+            "Previous translated bubbles (for story context ONLY — "
+            "do NOT translate these or include them in the JSON):\n"
+        )
+        for ctx in context_lines:
+            user_prompt += f"- {ctx}\n"
+        user_prompt += "\n"
+
+    user_prompt += "Translate ONLY these numbered manga speech bubbles into English JSON:\n"
     for i, text in enumerate(text_list):
         clean_src = text.replace("\n", " ").strip()
         user_prompt += f"[{i}] {clean_src}\n"
@@ -304,7 +314,7 @@ def translate_chunk(
         "presence_penalty": 1.5,
         "repeat_penalty": 1.0,
         "repetition_penalty": 1.0,
-        "max_tokens": 10240 if enable_thinking else 1536,
+        "max_tokens": 10240 if enable_thinking else 2048,
         "chat_template_kwargs": {
             "enable_thinking": enable_thinking,
             "preserve_thinking": preserve_thinking
