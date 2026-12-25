@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import base64
@@ -18,6 +19,7 @@ OCR_MMPROJ_FILE = "mmproj-Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-BF16.gguf"
 
 OCR_MODEL_PATH = os.path.join(MODEL_DIR, OCR_MODEL_FILE)
 OCR_MMPROJ_PATH = os.path.join(MODEL_DIR, OCR_MMPROJ_FILE)
+OCR_MODEL_NAME = os.path.splitext(OCR_MODEL_FILE)[0]
 
 SERVER_PORT = 8080
 LLAMA_CHAT_URL = f"http://127.0.0.1:{SERVER_PORT}/v1/chat/completions"
@@ -43,8 +45,11 @@ OCR_PROMPT = (
     "5. OUTPUT: Output ONLY the raw extracted text. No markdown, no quotes, no explanations.\n"
     "6. LANGUAGE: Keep the original language (Japanese/Chinese/Korean). Do NOT translate.\n"
     "7. STRICT TRANSCRIPTION: Transcribe every visible word verbatim, exactly as shown.\n"
-    "   Do NOT skip, omit, mask, or censor any text, regardless of the content."
+    "   Do NOT skip, omit, mask, or censor any text, regardless of the content.\n"
+    "8. NO TEXT: If the image contains NO readable text at all (for example, a character's face,\n"
+    "   artwork, or blank background with no letters/characters), output ONLY: [NO_TEXT]"
 )
+
 
 def ensure_llama_server_binary():
     """Ensures the high-performance llama.cpp CUDA binary is installed."""
@@ -95,12 +100,12 @@ def start_ocr_server():
     """Starts llama-server with Qwen3.5-9B + mmproj across Dual GPUs."""
     global _ocr_process, _ocr_log_file
 
-    # Clean up any existing llama-server holding VRAM
     stop_ocr_server()
     ensure_ocr_model_downloaded()
     server_exec = ensure_llama_server_binary()
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = "0,1"
     _ocr_log_file = open(OCR_LOG_PATH, "w", buffering=1)
 
     cmd = server_exec + [
@@ -126,15 +131,18 @@ def start_ocr_server():
         cmd,
         stdout=_ocr_log_file,
         stderr=subprocess.STDOUT,
-        text=True
+        text=True,
+        env=env
     )
 
     start_time = time.time()
     while time.time() - start_time < 240:
         if _ocr_process.poll() is not None:
             print("❌ OCR llama-server terminated unexpectedly! Last log lines:", flush=True)
-            with open(OCR_LOG_PATH, "r") as f:
-                print("".join(f.readlines()[-25:]), flush=True)
+            stop_ocr_server()
+            if os.path.exists(OCR_LOG_PATH):
+                with open(OCR_LOG_PATH, "r") as f:
+                    print("".join(f.readlines()[-25:]), flush=True)
             return False
         try:
             res = requests.get(LLAMA_HEALTH_URL, timeout=1)
@@ -151,7 +159,7 @@ def start_ocr_server():
 
 
 def stop_ocr_server():
-    """Forcefully stops the OCR llama-server so 100% of VRAM is freed for Qwen3.8-27B."""
+    """Forcefully stops the OCR llama-server so 100% of VRAM is freed for translation."""
     global _ocr_process, _ocr_log_file
     if _ocr_process is not None:
         try:
@@ -169,14 +177,15 @@ def stop_ocr_server():
         _ocr_log_file = None
 
     subprocess.run("pkill -9 -f llama-server 2>/dev/null || true", shell=True)
+    subprocess.run("pkill -9 -f 'llama serve' 2>/dev/null || true", shell=True)
     time.sleep(2)
 
 
 def encode_crop_to_base64_ram(crop_input) -> str:
     """
     Converts an in-memory numpy BGR image (or fallback path) to a Base64 PNG string in pure RAM.
-    Includes Smart 2x/3x Upscaling in RAM ONLY for small bubbles (<300px) so OCR sees crisp text
-    without altering the original bubble dimensions used for inpainting/rendering!
+    Includes Smart 2x/3x Upscaling in RAM ONLY for small bubbles, with an upper cap (max edge 1024px)
+    so tall narrow vertical bubbles never bloat vision tokens.
     """
     if isinstance(crop_input, str):
         img = cv2.imread(crop_input)
@@ -187,9 +196,14 @@ def encode_crop_to_base64_ram(crop_input) -> str:
         return ""
 
     h, w = img.shape[:2]
-    if w < 300 or h < 300:
-        scale = 3 if max(w, h) < 150 else 2
-        img = cv2.resize(img, (w * scale, h * scale), interpolation=cv2.INTER_LANCZOS4)
+    max_dim = max(w, h)
+    if (w < 300 or h < 300) and max_dim < 700:
+        scale = 3 if max_dim < 150 else 2
+        if max_dim * scale > 1024:
+            scale = 1024.0 / max_dim
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
 
     success, buffer = cv2.imencode(".png", img)
     if not success:
@@ -198,12 +212,19 @@ def encode_crop_to_base64_ram(crop_input) -> str:
 
 
 def strip_thinking(text: str) -> str:
-    """Removes any <think>...</think> blocks if emitted."""
-    import re
+    """Removes any <think>...</think> blocks and maps [NO_TEXT] markers to empty string."""
+    if not text:
+        return ""
     if "</think>" in text:
         text = text.split("</think>")[-1].strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-    return text.replace("```", "").strip()
+    text = text.replace("```", "").strip()
+
+    # Map explicit NO_TEXT markers from false-positive crops (e.g., faces/art) to empty string
+    if text.upper() in ("[NO_TEXT]", "NO_TEXT", "NO TEXT", "[NO TEXT]", "NONE", "N/A"):
+        return ""
+
+    return text
 
 
 def run_vl_ocr_batch(crop_items):
@@ -220,7 +241,6 @@ def run_vl_ocr_batch(crop_items):
     if not start_ocr_server():
         return {}
 
-    # Normalize input into {crop_id: image_or_path}
     if isinstance(crop_items, list):
         items_dict = {os.path.basename(p): p for p in crop_items}
     else:
@@ -236,6 +256,7 @@ def run_vl_ocr_batch(crop_items):
             continue
 
         payload = {
+            "model": OCR_MODEL_NAME,
             "messages": [
                 {
                     "role": "user",
@@ -272,4 +293,3 @@ def run_vl_ocr_batch(crop_items):
     print("✅ Vision OCR Batch Complete. Unloading Qwen3.5-9B from VRAM...", flush=True)
     stop_ocr_server()
     return results
-    
