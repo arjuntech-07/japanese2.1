@@ -270,6 +270,7 @@ def translate_chunk(
     enable_thinking: bool = True,
     reasoning_effort: str = "low",
     preserve_thinking: bool = False
+    context_lines: list = None
 ) -> dict:
     """
     Sends a chunk of lines (e.g. 10 bubbles) to Qwen3.6-35B-A3B server and
@@ -303,7 +304,7 @@ def translate_chunk(
         "presence_penalty": 1.5,
         "repeat_penalty": 1.0,
         "repetition_penalty": 1.0,
-        "max_tokens": 8192 if enable_thinking else 1536,
+        "max_tokens": 10240 if enable_thinking else 1536,
         "chat_template_kwargs": {
             "enable_thinking": enable_thinking,
             "preserve_thinking": preserve_thinking
