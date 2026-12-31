@@ -116,6 +116,8 @@ def start_ocr_server():
         "--n-gpu-layers", "99",
         "--ctx-size", "8192",
         "--no-context-shift",
+        "--load-mode", "none",
+        "--cache-ram", "0",
         "--flash-attn", "on",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
