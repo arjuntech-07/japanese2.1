@@ -105,7 +105,7 @@ def start_ocr_server():
     server_exec = ensure_llama_server_binary()
 
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = "0,1"
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
     _ocr_log_file = open(OCR_LOG_PATH, "w", buffering=1)
 
     cmd = server_exec + [
@@ -119,7 +119,6 @@ def start_ocr_server():
         "--flash-attn", "on",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
-        "--tensor-split", "15,15",
         "--reasoning-format", "none",
         "--threads", "4",
         "--parallel", "1",
