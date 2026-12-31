@@ -7,11 +7,11 @@ import requests
 from huggingface_hub import hf_hub_download
 
 # ==========================================================
-# ⚙️ CONFIGURATION: QWEN 3.6 35B-A3B UNCENSORED (DUAL T4)
+# ⚙️ CONFIGURATION: QWEN 3.6 35B-A3B UNCENSORED (SINGLE 24GB GPU)
 # ==========================================================
 MODEL_DIR = "/tmp/models"
 TRANS_REPO_ID = "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive"
-TRANS_MODEL_FILE = "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
+TRANS_MODEL_FILE = "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-IQ4_NL.gguf"
 
 TRANS_MODEL_PATH = os.path.join(MODEL_DIR, TRANS_MODEL_FILE)
 TRANS_MODEL_NAME = os.path.splitext(TRANS_MODEL_FILE)[0]
@@ -64,14 +64,14 @@ def ensure_llama_server_binary():
 
 
 def ensure_translation_models_downloaded():
-    """Downloads Qwen3.6-35B-A3B Uncensored Q4_K_M (~21 GB) into /tmp/models."""
+    """Downloads Qwen3.6-35B-A3B Uncensored IQ4_NL (~19.8 GB) into /tmp/models."""
     os.makedirs(MODEL_DIR, exist_ok=True)
     hf_token = os.environ.get("HF_TOKEN", None)
 
-    if os.path.exists(TRANS_MODEL_PATH) and os.path.getsize(TRANS_MODEL_PATH) > 19 * 1e9:
+    if os.path.exists(TRANS_MODEL_PATH) and os.path.getsize(TRANS_MODEL_PATH) > 18 * 1e9:
         print(f"✅ Translation Model ready: {TRANS_MODEL_FILE}", flush=True)
     else:
-        print(f"📥 Downloading {TRANS_MODEL_FILE} (~21 GB) to {MODEL_DIR}...", flush=True)
+        print(f"📥 Downloading {TRANS_MODEL_FILE} (~19.8 GB) to {MODEL_DIR}...", flush=True)
         hf_hub_download(
             repo_id=TRANS_REPO_ID,
             filename=TRANS_MODEL_FILE,
@@ -101,7 +101,7 @@ def _is_translation_model_online() -> bool:
 
 def start_translation_server(context_size: str = "32768"):
     """
-    Launches llama-server with Qwen3.6-35B-A3B Uncensored across Dual T4 GPUs (text-only mode).
+    Launches llama-server with Qwen3.6-35B-A3B Uncensored on a Single 24GB GPU (text-only mode).
     Reuses the running server if Qwen3.6-35B is already loaded in router/service mode.
     """
     global _trans_process, _trans_log_file
@@ -113,7 +113,7 @@ def start_translation_server(context_size: str = "32768"):
     ensure_translation_models_downloaded()
     server_exec = ensure_llama_server_binary()
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
     _trans_log_file = open(TRANS_LOG_PATH, "w", buffering=1)
 
     cmd = server_exec + [
@@ -126,7 +126,6 @@ def start_translation_server(context_size: str = "32768"):
         "--flash-attn", "on",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
-        "--tensor-split", "15,15",
         "--jinja",
         "--reasoning-format", "none",
         "--threads", "4",
@@ -134,7 +133,7 @@ def start_translation_server(context_size: str = "32768"):
         "--cont-batching"
     ]
 
-    print(f"🚀 Starting Qwen3.6-35B-A3B Server ({context_size} ctx) across Dual T4s...", flush=True)
+    print(f"🚀 Starting Qwen3.6-35B-A3B Server ({context_size} ctx) on Single 24GB GPU...", flush=True)
     _trans_process = subprocess.Popen(
         cmd,
         stdout=_trans_log_file,
