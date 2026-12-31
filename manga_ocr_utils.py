@@ -97,7 +97,7 @@ def ensure_ocr_model_downloaded():
 
 
 def start_ocr_server():
-    """Starts llama-server with Qwen3.5-9B + mmproj across Dual GPUs."""
+    """Starts llama-server with Qwen3.5-9B + mmproj on GPU 0."""
     global _ocr_process, _ocr_log_file
 
     stop_ocr_server()
@@ -105,7 +105,7 @@ def start_ocr_server():
     server_exec = ensure_llama_server_binary()
 
     env = os.environ.copy()
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    env["CUDA_VISIBLE_DEVICES"] = "0"
     _ocr_log_file = open(OCR_LOG_PATH, "w", buffering=1)
 
     cmd = server_exec + [
