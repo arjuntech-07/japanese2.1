@@ -120,7 +120,7 @@ def start_ocr_server():
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
         "--reasoning-format", "none",
-        "--threads", "4",
+        "--threads", "2",
         "--parallel", "1",
         "--cont-batching"
     ]
