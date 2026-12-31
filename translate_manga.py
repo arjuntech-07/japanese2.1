@@ -128,7 +128,7 @@ def start_translation_server(context_size: str = "32768"):
         "--cache-type-v", "q8_0",
         "--jinja",
         "--reasoning-format", "none",
-        "--threads", "4",
+        "--threads", "2",
         "--parallel", "1",
         "--cont-batching"
     ]
