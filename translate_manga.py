@@ -123,6 +123,8 @@ def start_translation_server(context_size: str = "32768"):
         "--n-gpu-layers", "99",
         "--ctx-size", str(context_size),
         "--no-context-shift",
+        "--load-mode", "none",
+        "--cache-ram", "0",
         "--flash-attn", "on",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
