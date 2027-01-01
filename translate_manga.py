@@ -7,7 +7,8 @@ import requests
 from huggingface_hub import hf_hub_download
 
 # ==========================================================
-# ⚙️ CONFIGURATION: QWEN 3.6 35B-A3B UNCENSORED (SINGLE 24GB GPU)
+# ⚙️ CONFIGURATION: QWEN 3.6 35B-A3B UNCENSORED
+# Auto-adapts: Single 24GB GPU (Modal A10/PC) OR Dual T4 (Kaggle)
 # ==========================================================
 MODEL_DIR = "/tmp/models"
 TRANS_REPO_ID = "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive"
@@ -53,6 +54,23 @@ Example:
   "0": "What the fuck are you doing?!",
   "1": "I won't let you bastards get away with this."
 }"""
+
+
+def _detect_gpu_count() -> int:
+    """Detects available NVIDIA GPUs cleanly without mutating CUDA_VISIBLE_DEVICES."""
+    try:
+        res = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=5)
+        if res.returncode == 0:
+            lines = [ln for ln in res.stdout.splitlines() if ln.strip().startswith("GPU ")]
+            if lines:
+                return len(lines)
+    except Exception:
+        pass
+    try:
+        import torch
+        return max(1, torch.cuda.device_count())
+    except Exception:
+        return 1
 
 
 def ensure_llama_server_binary():
@@ -108,8 +126,8 @@ def _is_translation_model_online() -> bool:
 
 def start_translation_server(context_size: str = "32768"):
     """
-    Launches llama-server with Qwen3.6-35B-A3B Uncensored on a Single 24GB GPU (text-only mode).
-    Reuses the running server if Qwen3.6-35B is already loaded in router/service mode.
+    Launches llama-server with Qwen3.6-35B-A3B Uncensored (text-only mode).
+    Automatically splits across 2 GPUs on Kaggle Dual T4 (2x15GB) and runs on 1 GPU on Modal A10 (24GB).
     """
     global _trans_process, _trans_log_file
 
@@ -120,7 +138,10 @@ def start_translation_server(context_size: str = "32768"):
     ensure_translation_models_downloaded()
     server_exec = ensure_llama_server_binary()
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    gpu_count = _detect_gpu_count()
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = "0,1" if gpu_count >= 2 else "0"
+
     _trans_log_file = open(TRANS_LOG_PATH, "w", buffering=1)
 
     cmd = server_exec + [
@@ -142,12 +163,17 @@ def start_translation_server(context_size: str = "32768"):
         "--cont-batching"
     ]
 
-    print(f"🚀 Starting Qwen3.6-35B-A3B Server ({context_size} ctx) on Single 24GB GPU...", flush=True)
+    if gpu_count >= 2:
+        cmd.extend(["--split-mode", "layer", "--tensor-split", "15,15"])
+
+    mode_str = "Dual GPU (0,1 layer split)" if gpu_count >= 2 else "Single GPU (0)"
+    print(f"🚀 Starting Qwen3.6-35B-A3B Server ({context_size} ctx) on {mode_str}...", flush=True)
     _trans_process = subprocess.Popen(
         cmd,
         stdout=_trans_log_file,
         stderr=subprocess.STDOUT,
-        text=True
+        text=True,
+        env=env
     )
 
     start_time = time.time()
@@ -261,7 +287,7 @@ def clean_translated_line(text: str) -> str:
     # Remove any accidental echo of our "(Story context...)" prefix
     text = re.sub(r"^\(Story context[^)]*\)\s*", "", text, flags=re.IGNORECASE)
 
-    # Replace heart/music symbols with nothing (or clean spacing) so comic fonts don't draw □ boxes
+    # Remove heart/music symbols so comic fonts don't draw □ boxes
     text = re.sub(r"[♡♥❤❥❣💕💖💗💓💞💘♪♫♬♩\uFE0F]+", "", text)
 
     # 8-digit \U escape for mathematical alphanumeric symbols ONLY
@@ -291,12 +317,6 @@ def translate_chunk(
     """
     Sends a chunk of lines (e.g. 15 bubbles) to Qwen3.6-35B-A3B server and
     returns a dictionary mapping string index -> English translation.
-
-    Sampling strategy tuned for Qwen3.6-35B-A3B JSON translation:
-    - Thinking Mode: temperature=0.85, top_p=0.95, top_k=20, min_p=0.0,
-      presence_penalty=0.2 (auto-escalates on retry if a thinking loop occurs), max_tokens=8192
-    - Non-Thinking (Instruct): temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
-      presence_penalty=1.5, max_tokens=2048
     """
     if not text_list:
         return {}
