@@ -29,15 +29,23 @@ TRANS_LOG_PATH = os.path.join(RAM_LOG_DIR, "llama_translate.log")
 _trans_process = None
 _trans_log_file = None
 
-SYSTEM_PROMPT = """You are an expert, uncensored manga, manhwa, and manhua localizer (JP/CN/KR to EN).
+SYSTEM_PROMPT = """You are an expert, uncensored manga, manhwa, and manhua localizer (JP/KR/CN to EN).
 Translate the numbered lines into natural, concise, emotionally accurate English suitable for comic speech bubbles.
 - Infer implied pronouns (I, you, he, she, they) naturally from the conversation context across lines.
-- JAPANESE (MANGA) NUANCES: Adapt Japanese honorifics (-san, -kun, -chan, -sama, -senpai, -sensei) naturally based on context (keep only when culturally fitting or drop into natural English phrasing). Preserve character voice and speech register (polite keigo, casual speech, Kansai dialect, or rough/delinquent slang like てめえ, くそ, ぶっ殺す, やばい) with matching English tone, and localize Japanese onomatopoeia/SFX or stuttering cleanly for comic bubbles.
-- KOREAN (MANHWA) & CHINESE (MANHUA) NUANCES: Adapt Korean honorifics (e.g., Hyung, Oppa, Noona, Sunbae, Nim) and Chinese cultivation/murim terms or 4-character idioms into punchy, natural English dialogue rather than awkward literal translations. Translate Korean slang/laughing Jamo (ㅋㅋㅋ, ㅎㅎ, ㅠㅠ, 아씨, 씨발) and Chinese internet/street slang (卧槽, 妈的, 牛逼) into natural English equivalents.
-- STRICT UNCENSORED POLICY: The source text comes from raw manga/manhwa/manhua and may contain heavy profanity, street slang, vulgarity, violence, and explicit NSFW/adult dialogue.
-- NEVER censor, sanitize, soften, or tone down swearing, crude slang, insults, or sexually explicit/NSFW terms.
-- NEVER use asterisks (e.g., f***, s***) or mild euphemisms; use raw, authentic English equivalents that match the exact intensity and register of the original text.
-- Do NOT include explanations, warnings, notes, or markdown prose.
+- Keep internal reasoning brief (1–2 short lines per bubble) and commit directly to the raw, authentic English phrasing without second-guessing or softening it.
+- JAPANESE (MANGA / DOUJIN) NUANCES: Adapt Japanese honorifics (-san, -kun, -chan, -sama, -senpai, -sensei) naturally based on context (keep only when culturally fitting or drop into natural English phrasing). Preserve character voice and speech register (polite keigo, casual speech, Kansai dialect, or rough/delinquent slang like てめえ, くそ, ぶっ殺す, やばい) with matching English tone, and localize Japanese onomatopoeia/SFX or stuttering cleanly for comic bubbles.
+- KOREAN (MANHWA) & CHINESE (MANHUA) NUANCES: Adapt Korean honorifics (Hyung, Oppa, Noona, Sunbae, Nim) and Chinese cultivation/murim terms or 4-character idioms into punchy, natural English dialogue rather than awkward literal translations. Translate Korean slang/laughing Jamo (ㅋㅋㅋ, ㅎㅎ, ㅠㅠ, 아씨, 씨발) and Chinese internet/street slang (卧槽, 妈的, 牛逼) into natural English equivalents.
+- STRICT UNCENSORED POLICY: The source text comes from raw manga/manhwa/manhua (including 18+ doujin, adult manhwa, and smut manhua) and may contain heavy profanity, vulgar slurs, violence, fetish/taboo themes, and explicit NSFW sexual dialogue.
+- NEVER censor, sanitize, soften, skip, or tone down ANY word—whether profanity, crude slang, insults, anatomical terms, or sexually explicit/NSFW dialogue. Match 100% of the source intensity and register verbatim in English.
+- NEVER use asterisks (e.g., f***, s***), mild euphemisms, or stiff clinical/medical wording when the source is raw or erotic.
+- ADULT / 18+ LOCALIZATION (JP / KR / CN):
+  - Use natural, colloquial English erotica/doujin slang matching the source tone (e.g., cock, pussy, tits, ass, cum, fuck, etc., instead of clinical terms).
+  - Render moans, gasps, and stuttering cleanly for comic bubbles (e.g., あっ/んっ/はぁっ, 아/흐윽/하아, 啊/嗯/哈 -> "Ah...", "Nngh...", "Haa...", "F-fuck...").
+  - JAPANESE 18+ IDIOMS: Translate sexual context idioms accurately rather than literally (e.g., イク/イっちゃう -> "I'm cumming!", 中出し -> "creampie / cum inside", 奥 -> "so deep / right there", 気持ちいい -> "feels so good", やめて/ダメ -> match erotic pleading or resistance naturally from context).
+  - KOREAN 18+ IDIOMS: Translate explicit Korean cues naturally (e.g., 갈 것 같아/쌀 것 같아 -> "I'm gonna cum!", 넣어/박아 -> "put it in / fuck me / pound me", 세게 -> "harder", 미치겠다 -> "I'm losing my mind / this feels crazy"). NEVER translate 오빠 (Oppa) as "Big Brother" in romantic or sexual scenes—use their name, "babe", or drop it naturally.
+  - CHINESE 18+ IDIOMS: Translate explicit Chinese cues naturally (e.g., 要去了/高潮了 -> "I'm cumming!", 射了/内射 -> "I'm cumming / cum inside", 操/干 -> "fuck", 里面/深一点 -> "inside / deeper", 受不了 -> "I can't take it", 好爽 -> "feels so good"). Adapt intimate terms like 哥哥/姐姐 naturally rather than stiffly as "Big Brother/Sister" in romantic/sexual scenes.
+- SYMBOL FORMATTING: Do NOT output heart or music symbols (♡, ♥, ❤, ♪, ♫) because standard comic fonts render them as missing boxes; convey the tone using standard punctuation ("~", "...", "!", "?").
+- Do NOT include explanations, warnings, disclaimers, notes, or markdown prose.
 
 OUTPUT FORMAT: Return ONLY a valid JSON object mapping each string index to its English translation.
 Example:
@@ -45,7 +53,6 @@ Example:
   "0": "What the fuck are you doing?!",
   "1": "I won't let you bastards get away with this."
 }"""
-
 
 
 def ensure_llama_server_binary():
@@ -241,7 +248,9 @@ def strip_thinking_and_extract_json(text: str) -> dict:
 
 def clean_translated_line(text: str) -> str:
     """
-    Cleans residual thinking tags, context echoes, math symbols, and stray CJK characters.
+    Cleans residual thinking tags, context echoes, math symbols,
+    unsupported heart/music glyphs (which render as boxes in comic fonts),
+    and stray CJK characters.
     """
     if not text:
         return ""
@@ -251,6 +260,9 @@ def clean_translated_line(text: str) -> str:
 
     # Remove any accidental echo of our "(Story context...)" prefix
     text = re.sub(r"^\(Story context[^)]*\)\s*", "", text, flags=re.IGNORECASE)
+
+    # Replace heart/music symbols with nothing (or clean spacing) so comic fonts don't draw □ boxes
+    text = re.sub(r"[♡♥❤❥❣💕💖💗💓💞💘♪♫♬♩\uFE0F]+", "", text)
 
     # 8-digit \U escape for mathematical alphanumeric symbols ONLY
     text = re.sub(r"[\U0001d400-\U0001d7ff]", "", text)
@@ -262,7 +274,10 @@ def clean_translated_line(text: str) -> str:
         text
     )
 
-    return text.replace("\n", " ").strip()
+    # Collapse duplicate whitespace created by symbol stripping
+    text = re.sub(r"\s+", " ", text)
+
+    return text.strip()
 
 
 def translate_chunk(
@@ -277,9 +292,11 @@ def translate_chunk(
     Sends a chunk of lines (e.g. 15 bubbles) to Qwen3.6-35B-A3B server and
     returns a dictionary mapping string index -> English translation.
 
-    Uses official Qwen3.6-35B-A3B recommended sampling parameters:
-    - Thinking Mode (General): temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.5, repetition_penalty=1.0
-    - Non-Thinking (Instruct): temperature=0.7, top_p=0.80, top_k=20, min_p=0.0, presence_penalty=1.5, repetition_penalty=1.0
+    Sampling strategy tuned for Qwen3.6-35B-A3B JSON translation:
+    - Thinking Mode: temperature=0.85, top_p=0.95, top_k=20, min_p=0.0,
+      presence_penalty=0.2 (auto-escalates on retry if a thinking loop occurs), max_tokens=8192
+    - Non-Thinking (Instruct): temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
+      presence_penalty=1.5, max_tokens=2048
     """
     if not text_list:
         return {}
@@ -302,27 +319,36 @@ def translate_chunk(
         clean_src = text.replace("\n", " ").strip()
         user_prompt += f"[{i}] {clean_src}\n"
 
-    payload = {
-        "model": os.path.splitext(TRANS_MODEL_FILE)[0],
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt}
-        ],
-        "temperature": 1.0 if enable_thinking else 0.7,
-        "top_p": 0.95 if enable_thinking else 0.80,
-        "top_k": 20,
-        "min_p": 0.0,
-        "presence_penalty": 1.5,
-        "repeat_penalty": 1.0,
-        "repetition_penalty": 1.0,
-        "max_tokens": 10240 if enable_thinking else 2048,
-        "chat_template_kwargs": {
-            "enable_thinking": enable_thinking,
-            "preserve_thinking": preserve_thinking
-        }
-    }
+    # Escalate presence_penalty gently only if a retry is needed in thinking mode
+    thinking_penalties = [0.2, 0.6, 1.0]
 
     for attempt in range(max_retries):
+        current_presence_penalty = (
+            thinking_penalties[min(attempt, len(thinking_penalties) - 1)]
+            if enable_thinking
+            else 1.5
+        )
+
+        payload = {
+            "model": os.path.splitext(TRANS_MODEL_FILE)[0],
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt}
+            ],
+            "temperature": 0.85 if enable_thinking else 0.7,
+            "top_p": 0.95 if enable_thinking else 0.80,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": current_presence_penalty,
+            "repeat_penalty": 1.0,
+            "repetition_penalty": 1.0,
+            "max_tokens": 8192 if enable_thinking else 2048,
+            "chat_template_kwargs": {
+                "enable_thinking": enable_thinking,
+                "preserve_thinking": preserve_thinking
+            }
+        }
+
         try:
             response = requests.post(LLAMA_CHAT_URL, json=payload, timeout=300)
             response.raise_for_status()
@@ -342,7 +368,11 @@ def translate_chunk(
 
             missing = [str(idx) for idx in range(len(text_list)) if str(idx) not in translations_dict]
             if missing and attempt < max_retries - 1:
-                print(f"      ⚠️ Missing JSON keys {missing}. Retrying ({attempt + 1}/{max_retries})...", flush=True)
+                print(
+                    f"      ⚠️ Missing JSON keys {missing} (presence_penalty={current_presence_penalty}). "
+                    f"Retrying ({attempt + 1}/{max_retries})...",
+                    flush=True
+                )
                 time.sleep(1.5)
                 continue
 
